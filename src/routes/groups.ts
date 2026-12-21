@@ -32,8 +32,9 @@ groupRoutes.get("/", async (c) => {
     .bind(user.id)
     .all<GroupRow & { member_role: string }>();
 
+  const cfg = getConfig(c.env);
   return c.json({
-    groups: rows.results.map((row) => formatGroupSummary(row, row.member_role, now)),
+    groups: rows.results.map((row) => formatGroupSummary(row, row.member_role, now, cfg)),
   });
 });
 
@@ -75,7 +76,7 @@ groupRoutes.post("/", async (c) => {
   ]);
 
   const group = await getGroupWithHost(c.env.DB, id);
-  return c.json({ group: formatGroupSummary(group!, "owner", now) }, 201);
+  return c.json({ group: formatGroupSummary(group!, "owner", now, getConfig(c.env)) }, 201);
 });
 
 groupRoutes.post("/join", async (c) => {
@@ -102,9 +103,10 @@ groupRoutes.post("/join", async (c) => {
     return c.json({ error: "Invalid invite code" }, 404);
   }
 
+  const cfg = getConfig(c.env);
   const existing = await getMembership(c.env.DB, group.id, user.id);
   if (existing) {
-    return c.json({ group: formatGroupSummary(group, existing.role, now), alreadyMember: true });
+    return c.json({ group: formatGroupSummary(group, existing.role, now, cfg), alreadyMember: true });
   }
 
   await c.env.DB.prepare(
@@ -113,7 +115,7 @@ groupRoutes.post("/join", async (c) => {
     .bind(group.id, user.id, now)
     .run();
 
-  return c.json({ group: formatGroupSummary(group, "member", now), alreadyMember: false }, 201);
+  return c.json({ group: formatGroupSummary(group, "member", now, cfg), alreadyMember: false }, 201);
 });
 
 groupRoutes.get("/:id", async (c) => {
@@ -144,7 +146,7 @@ groupRoutes.get("/:id", async (c) => {
 
   return c.json({
     group: {
-      ...formatGroupSummary(group, membership.role, now),
+      ...formatGroupSummary(group, membership.role, now, getConfig(c.env)),
       modManifest: group.mod_manifest_json ? JSON.parse(group.mod_manifest_json) : null,
       members: members.results.map((m) => ({
         id: m.id,

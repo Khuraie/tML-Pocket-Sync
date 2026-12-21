@@ -9,7 +9,7 @@ Lets a group of players share one Terraria / tModLoader world and modpack where 
 - **Accounts:** Username + password (`PBKDF2-SHA256`, 100k iterations), short-lived JWT access tokens + rotating 30-day refresh tokens.
 - **Groups:** Create a group, share an 8-character invite code, manage members (`owner` / `member`), rotate invites.
 - **Single-Host Lease:** Atomic DB lock (`POST /groups/:id/host/claim`) with a 180-second TTL renewed by 60–90s heartbeats. Carries the active host's live `frp` join address and auto-expires if the host's phone crashes or loses signal.
-- **World & Config Sync:** Streams `zstd`-compressed world bundles (`.wld`, `.twld`, `serverconfig.txt`, `ModConfigs/`) directly to R2 with built-in SHA-256 verification, optimistic revision checks (`X-Base-Revision`), `If-None-Match` (`304`) skip, and automatic retention of the last **2 snapshots** (latest + 1 rollback).
+- **World & Config Sync:** Streams `zstd`-compressed world bundles (`.wld`, `.twld`, `serverconfig.txt`, `ModConfigs/`) directly to R2 with built-in SHA-256 verification, optimistic revision checks (`X-Base-Revision`), `If-None-Match` (`304`) skip, automatic retention of the last **2 snapshots** (latest + 1 rollback), and **30-day inactivity auto-expiry with a 7-day advance warning** (`world.expiryWarning` + `POST /groups/:id/world/keep-alive`).
 - **Workshop-First Mod Sync:** Syncs `enabled.json` + Steam Workshop IDs so Hoster downloads mods via its built-in SteamKit2 downloader, with deduplicated custom `.tmod` blob uploads for non-Workshop mods.
 
 ## Quick Deploy (Cloudflare Free Tier)
@@ -79,6 +79,7 @@ pnpm test
 | `PUT` | `/groups/:id/world` | Header `X-Host-Lease`, `X-World-Sha256`, `X-Base-Revision`, optional `X-World-Name`. Body: raw `.zst` bundle stream. |
 | `GET` | `/groups/:id/world` | Streams latest world bundle (or `?revision=N`). Supports `If-None-Match: "<sha256>"` → `304`. |
 | `GET` | `/groups/:id/world/snapshots` | Lists retained snapshots (default last 2) for rollback. |
+| `POST` | `/groups/:id/world/keep-alive` | Resets the 30-day inactivity timer without uploading a new snapshot. |
 | `GET` | `/groups/:id/mods` | Current mod manifest (`enabled`, `workshopIds`, `customMods`). |
 | `PUT` | `/groups/:id/mods` | Owner or active host: update mod manifest. |
 | `PUT` | `/groups/:id/mods/custom/:sha256` | Owner or active host, header `X-Filename: Foo.tmod`. Deduplicated custom `.tmod` upload. |

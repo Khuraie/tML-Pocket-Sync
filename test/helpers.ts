@@ -193,6 +193,8 @@ export function createTestContext(overrides?: Partial<Env>) {
     MAX_TOTAL_STORAGE_BYTES: "8589934592",
     MAX_GROUPS_PER_USER: "5",
     MIN_WORLD_SYNC_INTERVAL_SECONDS: "0",
+    WORLD_EXPIRY_DAYS: "30",
+    WORLD_EXPIRY_WARNING_DAYS: "7",
     ...overrides,
   };
 
@@ -206,6 +208,7 @@ export function createTestContext(overrides?: Partial<Env>) {
     env,
     store,
     req,
+    now: () => currentNow,
     advanceMs(ms: number) {
       currentNow += ms;
     },

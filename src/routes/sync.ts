@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { getGroupWithHost, getMembership } from "../lib/groups";
+import { formatWorldExpiry, getGroupWithHost, getMembership } from "../lib/groups";
 import {
   normalizeOptionalString,
   SAFE_TMOD_NAME_RE,
@@ -92,16 +92,24 @@ syncRoutes.put("/:id/world", async (c) => {
     minWorldSyncIntervalSeconds,
   } = getConfig(c.env);
 
-  if (minWorldSyncIntervalSeconds > 0 && group.world_updated_at !== null) {
-    const elapsedMs = now - group.world_updated_at;
-    const minMs = minWorldSyncIntervalSeconds * 1000;
-    if (elapsedMs < minMs) {
-      const retryAfter = Math.max(1, Math.ceil((minMs - elapsedMs) / 1000));
-      c.header("Retry-After", String(retryAfter));
-      return c.json(
-        { error: `Sync cooldown active; retry in ${retryAfter}s`, retryAfterSeconds: retryAfter },
-        429,
-      );
+  if (minWorldSyncIntervalSeconds > 0 && group.world_revision > 0) {
+    const lastSnap = await c.env.DB.prepare(
+      "SELECT MAX(created_at) AS last_at FROM world_snapshots WHERE group_id = ?",
+    )
+      .bind(groupId)
+      .first<{ last_at: number | null }>();
+    const lastAt = lastSnap?.last_at ?? group.world_updated_at;
+    if (lastAt !== null) {
+      const elapsedMs = now - lastAt;
+      const minMs = minWorldSyncIntervalSeconds * 1000;
+      if (elapsedMs < minMs) {
+        const retryAfter = Math.max(1, Math.ceil((minMs - elapsedMs) / 1000));
+        c.header("Retry-After", String(retryAfter));
+        return c.json(
+          { error: `Sync cooldown active; retry in ${retryAfter}s`, retryAfterSeconds: retryAfter },
+          429,
+        );
+      }
     }
   }
 
@@ -279,6 +287,31 @@ syncRoutes.get("/:id/world", async (c) => {
       "X-World-Sha256": snapshot.sha256,
     },
   });
+});
+
+syncRoutes.post("/:id/world/keep-alive", async (c) => {
+  const user = c.get("user");
+  const groupId = c.req.param("id");
+  const membership = await getMembership(c.env.DB, groupId, user.id);
+  if (!membership) return c.json({ error: "Group not found" }, 404);
+
+  const group = await getGroupWithHost(c.env.DB, groupId);
+  if (!group) return c.json({ error: "Group not found" }, 404);
+  if (group.world_revision <= 0) {
+    return c.json({ error: "No world snapshot uploaded yet" }, 404);
+  }
+
+  const now = c.get("now")();
+  await c.env.DB.prepare("UPDATE groups SET world_updated_at = ? WHERE id = ?")
+    .bind(now, groupId)
+    .run();
+
+  const { expiresAt, expiryWarning } = formatWorldExpiry(
+    { world_revision: group.world_revision, world_updated_at: now },
+    now,
+    getConfig(c.env),
+  );
+  return c.json({ ok: true, updatedAt: now, expiresAt, expiryWarning });
 });
 
 syncRoutes.get("/:id/world/snapshots", async (c) => {

@@ -8,6 +8,8 @@ export interface Env {
   MAX_TOTAL_STORAGE_BYTES?: string;
   MAX_GROUPS_PER_USER?: string;
   MIN_WORLD_SYNC_INTERVAL_SECONDS?: string;
+  WORLD_EXPIRY_DAYS?: string;
+  WORLD_EXPIRY_WARNING_DAYS?: string;
 }
 
 export interface AuthUser {
@@ -50,5 +52,7 @@ export function getConfig(env: Env) {
     maxTotalStorageBytes: Math.max(1024, parseNonNeg(env.MAX_TOTAL_STORAGE_BYTES, 8589934592)),
     maxGroupsPerUser: Math.max(1, parseNonNeg(env.MAX_GROUPS_PER_USER, 5)),
     minWorldSyncIntervalSeconds: parseNonNeg(env.MIN_WORLD_SYNC_INTERVAL_SECONDS, 30),
+    worldExpiryDays: parseNonNeg(env.WORLD_EXPIRY_DAYS, 30),
+    worldExpiryWarningDays: parseNonNeg(env.WORLD_EXPIRY_WARNING_DAYS, 7),
   };
 }

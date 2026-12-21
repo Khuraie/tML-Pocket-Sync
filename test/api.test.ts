@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { purgeExpiredData } from "../src/lib/cleanup";
 import { sha256Hex } from "../src/lib/crypto";
 import { createTestContext } from "./helpers";
 
@@ -496,5 +497,89 @@ describe("tML-Pocket-Sync API", () => {
     });
     expect(overCap.status).toBe(507);
     expect(store.size).toBe(1);
+  });
+
+  it("warns 7 days before 30-day world expiry, supports keep-alive, and purges expired inactive worlds", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const { req, env, store, now, advanceMs } = createTestContext();
+    const user = await registerUser(req, "ExpiryUser");
+
+    const createRes = await req("/groups", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Seasonal Run" }),
+    });
+    const { group } = (await createRes.json()) as { group: { id: string } };
+
+    const claimRes = await req(`/groups/${group.id}/host/claim`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+    const { leaseToken } = (await claimRes.json()) as { leaseToken: string };
+
+    const payload = new TextEncoder().encode("world-for-expiry-test");
+    const hash = await sha256Hex(payload);
+    expect(
+      (
+        await req(`/groups/${group.id}/world`, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${user.accessToken}`,
+            "X-Host-Lease": leaseToken,
+            "X-World-Sha256": hash,
+            "X-Base-Revision": "0",
+          },
+          body: payload,
+        })
+      ).status,
+    ).toBe(201);
+
+    await req(`/groups/${group.id}/host/release`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}`, "X-Host-Lease": leaseToken },
+    });
+
+    // At day 10: no warning yet
+    advanceMs(10 * DAY_MS);
+    const day10 = (await (
+      await req(`/groups/${group.id}`, { headers: { Authorization: `Bearer ${user.accessToken}` } })
+    ).json()) as { group: { world: { expiryWarning: unknown } } };
+    expect(day10.group.world.expiryWarning).toBeNull();
+
+    // At day 25 (5 days left): warning appears in group payload
+    advanceMs(15 * DAY_MS);
+    const day25 = (await (
+      await req(`/groups/${group.id}`, { headers: { Authorization: `Bearer ${user.accessToken}` } })
+    ).json()) as { group: { world: { expiryWarning: { daysRemaining: number; message: string } | null } } };
+    expect(day25.group.world.expiryWarning?.daysRemaining).toBe(5);
+    expect(day25.group.world.expiryWarning?.message).toContain("5 day(s)");
+
+    // Keep-alive resets timer and clears warning
+    const ka = await req(`/groups/${group.id}/world/keep-alive`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+    expect(ka.status).toBe(200);
+    expect(((await ka.json()) as { expiryWarning: unknown }).expiryWarning).toBeNull();
+
+    // Cron at +29 days does NOT delete
+    advanceMs(29 * DAY_MS);
+    const beforeCutoff = await purgeExpiredData(env, now());
+    expect(beforeCutoff.expiredGroups).toBe(0);
+    expect(store.size).toBe(1);
+
+    // Cron past 30 days deletes R2 snapshot and resets world revision while keeping group intact
+    advanceMs(2 * DAY_MS);
+    const afterCutoff = await purgeExpiredData(env, now());
+    expect(afterCutoff.expiredGroups).toBe(1);
+    expect(afterCutoff.deletedSnapshots).toBe(1);
+    expect(store.size).toBe(0);
+
+    const afterGroup = (await (
+      await req(`/groups/${group.id}`, { headers: { Authorization: `Bearer ${user.accessToken}` } })
+    ).json()) as { group: { name: string; world: { revision: number; expiryWarning: unknown } } };
+    expect(afterGroup.group.name).toBe("Seasonal Run");
+    expect(afterGroup.group.world.revision).toBe(0);
+    expect(afterGroup.group.world.expiryWarning).toBeNull();
   });
 });

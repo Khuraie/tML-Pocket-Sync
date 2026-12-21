@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { purgeExpiredData } from "./lib/cleanup";
 import { authRoutes } from "./routes/auth";
 import { groupRoutes } from "./routes/groups";
 import { hostRoutes } from "./routes/host";
 import { syncRoutes } from "./routes/sync";
-import type { AppEnv } from "./types";
+import type { AppEnv, Env } from "./types";
 
 export function createApp(options?: { now?: () => number }) {
   const app = new Hono<AppEnv>();
@@ -33,4 +34,14 @@ export function createApp(options?: { now?: () => number }) {
 }
 
 const app = createApp();
-export default app;
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(
+      purgeExpiredData(env).then((summary) => {
+        console.log("Daily cleanup complete:", JSON.stringify(summary));
+      }),
+    );
+  },
+} satisfies ExportedHandler<Env>;

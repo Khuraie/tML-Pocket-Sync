@@ -17,6 +17,14 @@ MAX_TOTAL_STORAGE_BYTES = "8589934592"
 MAX_GROUPS_PER_USER = "5"
 # Minimum seconds between world uploads per group (protects R2 Class A free write quota)
 MIN_WORLD_SYNC_INTERVAL_SECONDS = "30"
+# Auto-expire cloud world snapshots untouched for N days (0 disables; groups receive a warning before deletion)
+WORLD_EXPIRY_DAYS = "30"
+# Days before WORLD_EXPIRY_DAYS to surface an expiry warning in group responses
+WORLD_EXPIRY_WARNING_DAYS = "7"
+
+[triggers]
+# Daily 03:00 UTC cleanup of expired inactive world snapshots and expired refresh tokens
+crons = ["0 3 * * *"]
 
 [[d1_databases]]
 binding = "DB"

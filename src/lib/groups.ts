@@ -72,7 +72,50 @@ export function formatHostStatus(group: GroupRow, nowMs: number) {
   };
 }
 
-export function formatGroupSummary(group: GroupRow, role: string, nowMs: number) {
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface ExpiryPolicy {
+  worldExpiryDays: number;
+  worldExpiryWarningDays: number;
+}
+
+export function formatWorldExpiry(
+  group: Pick<GroupRow, "world_revision" | "world_updated_at">,
+  nowMs: number,
+  policy: ExpiryPolicy,
+) {
+  if (policy.worldExpiryDays <= 0 || group.world_revision <= 0 || group.world_updated_at === null) {
+    return { expiresAt: null, expiryWarning: null };
+  }
+  const expiresAt = group.world_updated_at + policy.worldExpiryDays * DAY_MS;
+  const remainingMs = Math.max(0, expiresAt - nowMs);
+  const warningWindowMs = policy.worldExpiryWarningDays * DAY_MS;
+
+  if (remainingMs > warningWindowMs) {
+    return { expiresAt, expiryWarning: null };
+  }
+
+  const daysRemaining = Math.max(1, Math.ceil(remainingMs / DAY_MS));
+  return {
+    expiresAt,
+    expiryWarning: {
+      expiresAt,
+      daysRemaining,
+      message:
+        remainingMs === 0
+          ? "World cloud backup is due for expiry due to inactivity. Host, tap Keep Alive, or export a local backup immediately."
+          : `World cloud backup will expire in ${daysRemaining} day(s) due to inactivity. Host, tap Keep Alive, or export a local backup before then.`,
+    },
+  };
+}
+
+export function formatGroupSummary(
+  group: GroupRow,
+  role: string,
+  nowMs: number,
+  expiryPolicy: ExpiryPolicy = { worldExpiryDays: 30, worldExpiryWarningDays: 7 },
+) {
+  const { expiresAt, expiryWarning } = formatWorldExpiry(group, nowMs, expiryPolicy);
   return {
     id: group.id,
     name: group.name,
@@ -88,6 +131,8 @@ export function formatGroupSummary(group: GroupRow, role: string, nowMs: number)
       sizeBytes: group.world_size_bytes,
       updatedAt: group.world_updated_at,
       updatedBy: group.world_updated_by,
+      expiresAt,
+      expiryWarning,
     },
     modManifestRevision: group.mod_manifest_revision,
     host: formatHostStatus(group, nowMs),
