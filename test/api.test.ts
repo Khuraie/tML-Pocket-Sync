@@ -420,4 +420,81 @@ describe("tML-Pocket-Sync API", () => {
     expect(dlMod.status).toBe(200);
     expect(await dlMod.text()).toBe("fake-tmod-binary-contents");
   });
+
+  it("enforces free-tier safety caps (total R2 storage, sync cooldown, and max groups per user)", async () => {
+    const { req, store, advanceMs } = createTestContext({
+      MAX_TOTAL_STORAGE_BYTES: "1024",
+      MAX_GROUPS_PER_USER: "1",
+      MIN_WORLD_SYNC_INTERVAL_SECONDS: "30",
+    });
+    const user = await registerUser(req, "CapTester");
+
+    // 1st group succeeds, 2nd group blocked by MAX_GROUPS_PER_USER=1
+    const g1 = await req("/groups", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Group 1" }),
+    });
+    expect(g1.status).toBe(201);
+    const { group } = (await g1.json()) as { group: { id: string } };
+
+    const g2 = await req("/groups", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Group 2" }),
+    });
+    expect(g2.status).toBe(403);
+
+    const claim = await req(`/groups/${group.id}/host/claim`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+    const { leaseToken } = (await claim.json()) as { leaseToken: string };
+
+    // Upload 600 bytes -> succeeds
+    const p1 = new Uint8Array(600).fill(1);
+    const h1 = await sha256Hex(p1);
+    const u1 = await req(`/groups/${group.id}/world`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${user.accessToken}`,
+        "X-Host-Lease": leaseToken,
+        "X-World-Sha256": h1,
+        "X-Base-Revision": "0",
+      },
+      body: p1,
+    });
+    expect(u1.status).toBe(201);
+
+    // Immediate second upload blocked by 30s sync cooldown
+    const p2 = new Uint8Array(600).fill(2);
+    const h2 = await sha256Hex(p2);
+    const tooFast = await req(`/groups/${group.id}/world`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${user.accessToken}`,
+        "X-Host-Lease": leaseToken,
+        "X-World-Sha256": h2,
+        "X-Base-Revision": "1",
+      },
+      body: p2,
+    });
+    expect(tooFast.status).toBe(429);
+    expect(Number(tooFast.headers.get("Retry-After"))).toBeGreaterThan(0);
+
+    // After cooldown, 600 + 600 = 1200 > 1024 byte total cap -> rejected with 507 and blob deleted
+    advanceMs(31_000);
+    const overCap = await req(`/groups/${group.id}/world`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${user.accessToken}`,
+        "X-Host-Lease": leaseToken,
+        "X-World-Sha256": h2,
+        "X-Base-Revision": "1",
+      },
+      body: p2,
+    });
+    expect(overCap.status).toBe(507);
+    expect(store.size).toBe(1);
+  });
 });

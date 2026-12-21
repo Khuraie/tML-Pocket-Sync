@@ -27,6 +27,16 @@ function hasActiveLease(
   );
 }
 
+async function getTotalStoredBytes(db: D1Database): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COALESCE((SELECT SUM(size_bytes) FROM world_snapshots), 0)
+            + COALESCE((SELECT SUM(size_bytes) FROM custom_mods), 0) AS total`,
+    )
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
+}
+
 // shortcut: streams uploads through the Worker (Cloudflare Free plan 100 MiB body limit); switch to R2 presigned S3 URLs if worlds or custom mods ever exceed 100 MiB.
 syncRoutes.put("/:id/world", async (c) => {
   const user = c.get("user");
@@ -75,10 +85,36 @@ syncRoutes.put("/:id/world", async (c) => {
     });
   }
 
-  const { maxUploadBytes, maxSnapshotsPerGroup } = getConfig(c.env);
+  const {
+    maxUploadBytes,
+    maxSnapshotsPerGroup,
+    maxTotalStorageBytes,
+    minWorldSyncIntervalSeconds,
+  } = getConfig(c.env);
+
+  if (minWorldSyncIntervalSeconds > 0 && group.world_updated_at !== null) {
+    const elapsedMs = now - group.world_updated_at;
+    const minMs = minWorldSyncIntervalSeconds * 1000;
+    if (elapsedMs < minMs) {
+      const retryAfter = Math.max(1, Math.ceil((minMs - elapsedMs) / 1000));
+      c.header("Retry-After", String(retryAfter));
+      return c.json(
+        { error: `Sync cooldown active; retry in ${retryAfter}s`, retryAfterSeconds: retryAfter },
+        429,
+      );
+    }
+  }
+
   const declaredLen = Number(c.req.header("Content-Length") ?? "0");
   if (Number.isFinite(declaredLen) && declaredLen > maxUploadBytes) {
     return c.json({ error: `Upload exceeds max size of ${maxUploadBytes} bytes` }, 413);
+  }
+  const currentStoredBytes = await getTotalStoredBytes(c.env.DB);
+  if (
+    currentStoredBytes >= maxTotalStorageBytes ||
+    (Number.isFinite(declaredLen) && declaredLen > 0 && currentStoredBytes + declaredLen > maxTotalStorageBytes)
+  ) {
+    return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
   }
 
   const body = c.req.raw.body;
@@ -109,6 +145,10 @@ syncRoutes.put("/:id/world", async (c) => {
   if (stored.size > maxUploadBytes) {
     await c.env.BUCKET.delete(r2Key);
     return c.json({ error: `Upload exceeds max size of ${maxUploadBytes} bytes` }, 413);
+  }
+  if (currentStoredBytes + stored.size > maxTotalStorageBytes) {
+    await c.env.BUCKET.delete(r2Key);
+    return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
   }
 
   // Re-verify lease and base revision atomically on commit
@@ -382,7 +422,18 @@ syncRoutes.put("/:id/mods/custom/:sha256", async (c) => {
     return c.json({ deduplicated: true, sha256: existing.sha256, sizeBytes: existing.size_bytes });
   }
 
-  const { maxUploadBytes } = getConfig(c.env);
+  const { maxUploadBytes, maxTotalStorageBytes } = getConfig(c.env);
+  const declaredLen = Number(c.req.header("Content-Length") ?? "0");
+  if (Number.isFinite(declaredLen) && declaredLen > maxUploadBytes) {
+    return c.json({ error: `Custom mod exceeds max size of ${maxUploadBytes} bytes` }, 413);
+  }
+  const currentStoredBytes = await getTotalStoredBytes(c.env.DB);
+  if (
+    currentStoredBytes >= maxTotalStorageBytes ||
+    (Number.isFinite(declaredLen) && declaredLen > 0 && currentStoredBytes + declaredLen > maxTotalStorageBytes)
+  ) {
+    return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
+  }
   const body = c.req.raw.body;
   if (!body) return c.json({ error: "Request body is required" }, 400);
 
@@ -405,6 +456,10 @@ syncRoutes.put("/:id/mods/custom/:sha256", async (c) => {
   if (stored.size > maxUploadBytes) {
     await c.env.BUCKET.delete(r2Key);
     return c.json({ error: `Custom mod exceeds max size of ${maxUploadBytes} bytes` }, 413);
+  }
+  if (currentStoredBytes + stored.size > maxTotalStorageBytes) {
+    await c.env.BUCKET.delete(r2Key);
+    return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
   }
 
   await c.env.DB.prepare(

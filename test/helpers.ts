@@ -190,6 +190,9 @@ export function createTestContext(overrides?: Partial<Env>) {
     LEASE_TTL_SECONDS: "90",
     MAX_SNAPSHOTS_PER_GROUP: "5",
     MAX_UPLOAD_BYTES: "10485760",
+    MAX_TOTAL_STORAGE_BYTES: "8589934592",
+    MAX_GROUPS_PER_USER: "5",
+    MIN_WORLD_SYNC_INTERVAL_SECONDS: "0",
     ...overrides,
   };
 

@@ -5,6 +5,9 @@ export interface Env {
   LEASE_TTL_SECONDS?: string;
   MAX_SNAPSHOTS_PER_GROUP?: string;
   MAX_UPLOAD_BYTES?: string;
+  MAX_TOTAL_STORAGE_BYTES?: string;
+  MAX_GROUPS_PER_USER?: string;
+  MIN_WORLD_SYNC_INTERVAL_SECONDS?: string;
 }
 
 export interface AuthUser {
@@ -35,9 +38,17 @@ export interface ModManifest {
 }
 
 export function getConfig(env: Env) {
+  const parseNonNeg = (raw: string | undefined, fallback: number) => {
+    if (raw === undefined) return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+  };
   return {
-    leaseTtlSeconds: Math.max(30, parseInt(env.LEASE_TTL_SECONDS ?? "90", 10) || 90),
-    maxSnapshotsPerGroup: Math.max(1, parseInt(env.MAX_SNAPSHOTS_PER_GROUP ?? "5", 10) || 5),
-    maxUploadBytes: Math.max(1024 * 1024, parseInt(env.MAX_UPLOAD_BYTES ?? "94371840", 10) || 94371840),
+    leaseTtlSeconds: Math.max(30, parseNonNeg(env.LEASE_TTL_SECONDS, 90)),
+    maxSnapshotsPerGroup: Math.max(1, parseNonNeg(env.MAX_SNAPSHOTS_PER_GROUP, 5)),
+    maxUploadBytes: Math.max(1024, parseNonNeg(env.MAX_UPLOAD_BYTES, 94371840)),
+    maxTotalStorageBytes: Math.max(1024, parseNonNeg(env.MAX_TOTAL_STORAGE_BYTES, 8589934592)),
+    maxGroupsPerUser: Math.max(1, parseNonNeg(env.MAX_GROUPS_PER_USER, 5)),
+    minWorldSyncIntervalSeconds: parseNonNeg(env.MIN_WORLD_SYNC_INTERVAL_SECONDS, 30),
   };
 }

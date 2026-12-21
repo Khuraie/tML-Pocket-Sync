@@ -3,7 +3,7 @@ import { generateInviteCode } from "../lib/crypto";
 import { formatGroupSummary, getGroupWithHost, getMembership, type GroupRow } from "../lib/groups";
 import { isNonEmptyString, normalizeOptionalString } from "../lib/validation";
 import { authMiddleware } from "../middleware/auth";
-import type { AppEnv } from "../types";
+import { getConfig, type AppEnv } from "../types";
 
 export const groupRoutes = new Hono<AppEnv>();
 groupRoutes.use("*", authMiddleware);
@@ -44,6 +44,13 @@ groupRoutes.post("/", async (c) => {
 
   if (!isNonEmptyString(body?.name, 64)) {
     return c.json({ error: "Group name must be 1-64 characters" }, 400);
+  }
+  const { maxGroupsPerUser } = getConfig(c.env);
+  const owned = await c.env.DB.prepare("SELECT COUNT(*) AS count FROM groups WHERE owner_id = ?")
+    .bind(user.id)
+    .first<{ count: number }>();
+  if ((owned?.count ?? 0) >= maxGroupsPerUser) {
+    return c.json({ error: `You can own at most ${maxGroupsPerUser} groups` }, 403);
   }
   const software =
     body?.software === "terraria" || body?.software === "tmodloader"

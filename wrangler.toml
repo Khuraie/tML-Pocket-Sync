@@ -9,12 +9,18 @@ LEASE_TTL_SECONDS = "90"
 MAX_SNAPSHOTS_PER_GROUP = "5"
 # Max single world or custom mod upload size in bytes (Cloudflare Free plan max body is 100 MiB)
 MAX_UPLOAD_BYTES = "94371840"
+# Hard R2 storage cap in bytes (8 GiB keeps a 2 GiB buffer under Cloudflare R2's 10 GB free tier)
+MAX_TOTAL_STORAGE_BYTES = "8589934592"
+# Max groups a single user can own
+MAX_GROUPS_PER_USER = "5"
+# Minimum seconds between world uploads per group (protects R2 Class A free write quota)
+MIN_WORLD_SYNC_INTERVAL_SECONDS = "30"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "tml-pocket-sync"
 # Run `npx wrangler d1 create tml-pocket-sync` and paste the database_id below
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "4ec04527-153a-48a8-9d00-2052c979221d"
 migrations_dir = "migrations"
 
 [[r2_buckets]]

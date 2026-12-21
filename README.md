@@ -18,17 +18,17 @@ Lets a group of players share one Terraria / tModLoader world and modpack where 
 pnpm install
 
 # 1. Create D1 database & R2 bucket (paste the returned database_id into wrangler.toml)
-npx wrangler d1 create tml-pocket-sync
-npx wrangler r2 bucket create tml-pocket-sync-blobs
+pnpm exec wrangler d1 create tml-pocket-sync
+pnpm exec wrangler r2 bucket create tml-pocket-sync-blobs
 
 # 2. Apply schema migration
-pnpm db:migrate:remote
+pnpm run db:migrate:remote
 
 # 3. Set JWT signing secret (at least 32 random chars)
-npx wrangler secret put JWT_SECRET
+pnpm exec wrangler secret put JWT_SECRET
 
 # 4. Deploy
-pnpm deploy
+pnpm run deploy
 ```
 
 ### Local Development & Tests
