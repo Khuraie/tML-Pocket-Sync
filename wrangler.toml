@@ -1,12 +1,14 @@
 name = "tml-pocket-sync"
 main = "src/index.ts"
 compatibility_date = "2025-04-01"
+workers_dev = true
+preview_urls = false
 
 [vars]
-# Seconds a host lease stays valid without a heartbeat (clients should heartbeat every ~30s)
-LEASE_TTL_SECONDS = "90"
-# How many recent world snapshots to keep per group for rollback
-MAX_SNAPSHOTS_PER_GROUP = "5"
+# Seconds a host lease stays valid without a heartbeat (clients should heartbeat every 60-90s)
+LEASE_TTL_SECONDS = "180"
+# How many recent world snapshots to keep per group for rollback (latest + 1 rollback)
+MAX_SNAPSHOTS_PER_GROUP = "2"
 # Max single world or custom mod upload size in bytes (Cloudflare Free plan max body is 100 MiB)
 MAX_UPLOAD_BYTES = "94371840"
 # Hard R2 storage cap in bytes (8 GiB keeps a 2 GiB buffer under Cloudflare R2's 10 GB free tier)

@@ -44,8 +44,8 @@ export function getConfig(env: Env) {
     return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
   };
   return {
-    leaseTtlSeconds: Math.max(30, parseNonNeg(env.LEASE_TTL_SECONDS, 90)),
-    maxSnapshotsPerGroup: Math.max(1, parseNonNeg(env.MAX_SNAPSHOTS_PER_GROUP, 5)),
+    leaseTtlSeconds: Math.max(30, parseNonNeg(env.LEASE_TTL_SECONDS, 180)),
+    maxSnapshotsPerGroup: Math.max(1, parseNonNeg(env.MAX_SNAPSHOTS_PER_GROUP, 2)),
     maxUploadBytes: Math.max(1024, parseNonNeg(env.MAX_UPLOAD_BYTES, 94371840)),
     maxTotalStorageBytes: Math.max(1024, parseNonNeg(env.MAX_TOTAL_STORAGE_BYTES, 8589934592)),
     maxGroupsPerUser: Math.max(1, parseNonNeg(env.MAX_GROUPS_PER_USER, 5)),
