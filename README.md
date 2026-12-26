@@ -57,7 +57,7 @@ pnpm test
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/auth/config` | Public auth capabilities (`discordEnabled`, password flags, storage limits) |
-| `GET` | `/auth/discord/start` | Starts Discord OAuth (`?client=android\|desktop\|web`, optional `&port=<1024-65535>` for desktop loopback) |
+| `GET` | `/auth/discord/start` | Starts Discord OAuth (`?client=android\|ios\|desktop\|web`, optional `&port=<1024-65535>` for desktop loopback) |
 | `GET` | `/auth/discord/callback` | Discord OAuth callback (enforces account age, optional guild, ban list; issues 5-min one-time login code) |
 | `POST` | `/auth/discord/exchange` | `{ code }` → exchanges one-time code for `{ user, accessToken, refreshToken }` |
 | `POST` | `/auth/register` | `{ username, password }` → `{ user, accessToken, refreshToken }` (auto-disabled when Discord OAuth is enabled) |

@@ -728,6 +728,12 @@ describe("tML-Pocket-Sync API", () => {
     expect(exch2.status).toBe(200);
     const auth2 = (await exch2.json()) as { user: { id: string } };
     expect(auth2.user.id).toBe(auth1.user.id);
+
+    // 5. iOS client also receives the tmlhoster:// deep link + fallback code
+    const stateIos = await startAndGetState("client=ios");
+    const iosCb = await req(`/auth/discord/callback?code=dc5&state=${encodeURIComponent(stateIos)}`);
+    expect(iosCb.status).toBe(200);
+    expect(await iosCb.text()).toContain("tmlhoster://auth/callback?code=");
   });
 
   it("enforces per-account storage cap (accounting for snapshot pruning), Workshop-only mode, 7-day rollback trim, and admin ban nuke", async () => {

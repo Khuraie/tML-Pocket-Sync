@@ -205,7 +205,8 @@ authRoutes.get("/discord/start", async (c) => {
   }
 
   const rawClient = (c.req.query("client") ?? "web").trim().toLowerCase();
-  const client = rawClient === "android" || rawClient === "desktop" ? rawClient : "web";
+  const client =
+    rawClient === "android" || rawClient === "ios" || rawClient === "desktop" ? rawClient : "web";
 
   let redirectUri: string | null = null;
   if (client === "desktop") {
@@ -497,7 +498,7 @@ authRoutes.get("/discord/callback", async (c) => {
   }
 
   const deepLinkUrl =
-    stateRow.client === "android"
+    stateRow.client === "android" || stateRow.client === "ios"
       ? `tmlhoster://auth/callback?code=${encodeURIComponent(loginCode)}`
       : undefined;
 
