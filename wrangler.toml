@@ -9,21 +9,35 @@ preview_urls = false
 LEASE_TTL_SECONDS = "180"
 # How many recent world snapshots to keep per group for rollback (latest + 1 rollback)
 MAX_SNAPSHOTS_PER_GROUP = "2"
-# Max single world or custom mod upload size in bytes (Cloudflare Free plan max body is 100 MiB)
-MAX_UPLOAD_BYTES = "94371840"
+# Max single world or custom mod upload size in bytes (40 MiB — covers large modded worlds while curbing abuse)
+MAX_UPLOAD_BYTES = "41943040"
+# Max total R2 storage per account in bytes (80 MiB — fits 2 x 40 MiB snapshots, <1% of the 8 GiB global pool)
+MAX_USER_STORAGE_BYTES = "83886080"
 # Hard R2 storage cap in bytes (8 GiB keeps a 2 GiB buffer under Cloudflare R2's 10 GB free tier)
 MAX_TOTAL_STORAGE_BYTES = "8589934592"
 # Max groups a single user can own
 MAX_GROUPS_PER_USER = "5"
 # Minimum seconds between world uploads per group (protects R2 Class A free write quota)
 MIN_WORLD_SYNC_INTERVAL_SECONDS = "30"
+# Disable raw custom .tmod uploads on public instances (Workshop mods sync via Steam IDs for 0 bytes; self-hosters can set "true")
+ALLOW_CUSTOM_MOD_UPLOADS = "false"
 # Auto-expire cloud world snapshots untouched for N days (0 disables; groups receive a warning before deletion)
 WORLD_EXPIRY_DAYS = "30"
 # Days before WORLD_EXPIRY_DAYS to surface an expiry warning in group responses
 WORLD_EXPIRY_WARNING_DAYS = "7"
+# Drop older rollback snapshot(s) after N idle days, keeping only the latest snapshot until WORLD_EXPIRY_DAYS (0 disables)
+ROLLBACK_TRIM_DAYS = "7"
+# Minimum Discord account age in days required to sign in via Discord OAuth (0 disables; stops fresh VPN burner accounts)
+DISCORD_MIN_ACCOUNT_AGE_DAYS = "14"
+# Optional: set DISCORD_CLIENT_ID (and secret DISCORD_CLIENT_SECRET) to enable Discord OAuth.
+# When Discord is enabled, password registration is disabled automatically ("login_only"); set ALLOW_PASSWORD_AUTH = "false" for Discord-only.
+# DISCORD_CLIENT_ID = ""
+# DISCORD_REQUIRED_GUILD_ID = ""
+# DISCORD_GUILD_INVITE_URL = ""
+# ALLOW_PASSWORD_AUTH = "login_only"
 
 [triggers]
-# Daily 03:00 UTC cleanup of expired inactive world snapshots and expired refresh tokens
+# Daily 03:00 UTC cleanup of expired inactive world snapshots, old rollback copies, orphaned custom mods, and expired tokens
 crons = ["0 3 * * *"]
 
 [[d1_databases]]

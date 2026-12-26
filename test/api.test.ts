@@ -582,4 +582,282 @@ describe("tML-Pocket-Sync API", () => {
     expect(afterGroup.group.world.revision).toBe(0);
     expect(afterGroup.group.world.expiryWarning).toBeNull();
   });
+
+  it("enforces Discord OAuth (snowflake age, optional guild, 1:1 account binding, desktop loopback, and code replay)", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const DISCORD_EPOCH = 1420070400000n;
+    const makeSnowflake = (createdAtMs: number, seq = 1n) =>
+      String(((BigInt(createdAtMs) - DISCORD_EPOCH) << 22n) | seq);
+
+    let mockDiscordUser = { id: "", username: "gurt_real", global_name: "Gurt" };
+    let mockGuilds: Array<{ id: string }> = [{ id: "guild-tmlp" }];
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://discord.com/api/v10/oauth2/token") {
+        return new Response(JSON.stringify({ access_token: "discord-access-tok" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://discord.com/api/v10/users/@me") {
+        return new Response(JSON.stringify(mockDiscordUser), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://discord.com/api/v10/users/@me/guilds") {
+        return new Response(JSON.stringify(mockGuilds), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    };
+
+    const { req, now } = createTestContext(
+      {
+        DISCORD_CLIENT_ID: "123456789012345678",
+        DISCORD_CLIENT_SECRET: "discord-secret-xyz",
+        DISCORD_MIN_ACCOUNT_AGE_DAYS: "14",
+        DISCORD_REQUIRED_GUILD_ID: "guild-tmlp",
+        DISCORD_GUILD_INVITE_URL: "https://discord.gg/tmlp",
+      },
+      { fetchFn: mockFetch },
+    );
+
+    // /auth/config advertises Discord enabled and password registration disabled
+    const cfgRes = await req("/auth/config");
+    expect(cfgRes.status).toBe(200);
+    const cfg = (await cfgRes.json()) as {
+      discordEnabled: boolean;
+      passwordRegisterEnabled: boolean;
+      passwordLoginEnabled: boolean;
+      requireGuild: boolean;
+      minDiscordAccountAgeDays: number;
+    };
+    expect(cfg.discordEnabled).toBe(true);
+    expect(cfg.passwordRegisterEnabled).toBe(false);
+    expect(cfg.passwordLoginEnabled).toBe(true);
+    expect(cfg.requireGuild).toBe(true);
+    expect(cfg.minDiscordAccountAgeDays).toBe(14);
+
+    // Password registration blocked when Discord OAuth is enabled
+    const blockedReg = await req("/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "burner123", password: "supersecret123" }),
+    });
+    expect(blockedReg.status).toBe(403);
+
+    const startAndGetState = async (query: string) => {
+      const startRes = await req(`/auth/discord/start?${query}`);
+      expect(startRes.status).toBe(302);
+      const loc = new URL(startRes.headers.get("Location")!);
+      expect(loc.origin).toBe("https://discord.com");
+      expect(loc.searchParams.get("scope")).toBe("identify guilds");
+      return loc.searchParams.get("state")!;
+    };
+
+    // 1. Fresh Discord account (2 days old) is rejected
+    mockDiscordUser = { id: makeSnowflake(now() - 2 * DAY_MS, 1n), username: "fresh_vpn_alt", global_name: null };
+    const stateYoung = await startAndGetState("client=android");
+    const youngCb = await req(`/auth/discord/callback?code=dc1&state=${encodeURIComponent(stateYoung)}`);
+    expect(youngCb.status).toBe(403);
+    expect(await youngCb.text()).toContain("Discord Account Too New");
+
+    // 2. Aged account NOT in required guild is rejected
+    mockDiscordUser = { id: makeSnowflake(now() - 60 * DAY_MS, 2n), username: "outsider_dc", global_name: null };
+    mockGuilds = [{ id: "other-guild" }];
+    const stateNoGuild = await startAndGetState("client=android");
+    const noGuildCb = await req(`/auth/discord/callback?code=dc2&state=${encodeURIComponent(stateNoGuild)}`);
+    expect(noGuildCb.status).toBe(403);
+    expect(await noGuildCb.text()).toContain("Discord Server Membership Required");
+
+    // 3. Valid aged guild member succeeds -> Android deep link + one-time code exchange
+    mockDiscordUser = { id: makeSnowflake(now() - 120 * DAY_MS, 3n), username: "gurt_real", global_name: "Gurt" };
+    mockGuilds = [{ id: "guild-tmlp" }];
+    const stateOk = await startAndGetState("client=android");
+    const okCb = await req(`/auth/discord/callback?code=dc3&state=${encodeURIComponent(stateOk)}`);
+    expect(okCb.status).toBe(200);
+    const html = await okCb.text();
+    const match = html.match(/tmlhoster:\/\/auth\/callback\?code=([^"&]+)/);
+    expect(match).not.toBeNull();
+    const loginCode = decodeURIComponent(match![1]!);
+
+    const exch1 = await req("/auth/discord/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: loginCode }),
+    });
+    expect(exch1.status).toBe(200);
+    const auth1 = (await exch1.json()) as {
+      user: { id: string; username: string; discordLinked: boolean; discordUsername: string };
+      accessToken: string;
+      refreshToken: string;
+    };
+    expect(auth1.user.username).toBe("gurt_real");
+    expect(auth1.user.discordLinked).toBe(true);
+    expect(auth1.user.discordUsername).toBe("gurt_real");
+
+    // Replaying one-time code fails
+    const replay = await req("/auth/discord/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: loginCode }),
+    });
+    expect(replay.status).toBe(401);
+
+    // 4. Desktop loopback redirects straight to 127.0.0.1:<port>/callback and maps to the SAME user ID
+    const badPort = await req("/auth/discord/start?client=desktop&port=80");
+    expect(badPort.status).toBe(400);
+
+    const stateDesktop = await startAndGetState("client=desktop&port=45123");
+    const desktopCb = await req(`/auth/discord/callback?code=dc4&state=${encodeURIComponent(stateDesktop)}`);
+    expect(desktopCb.status).toBe(302);
+    const desktopLoc = new URL(desktopCb.headers.get("Location")!);
+    expect(desktopLoc.origin).toBe("http://127.0.0.1:45123");
+    expect(desktopLoc.pathname).toBe("/callback");
+    const desktopCode = desktopLoc.searchParams.get("code")!;
+
+    const exch2 = await req("/auth/discord/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: desktopCode }),
+    });
+    expect(exch2.status).toBe(200);
+    const auth2 = (await exch2.json()) as { user: { id: string } };
+    expect(auth2.user.id).toBe(auth1.user.id);
+  });
+
+  it("enforces per-account storage cap (accounting for snapshot pruning), Workshop-only mode, 7-day rollback trim, and admin ban nuke", async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const { req, env, store, now, advanceMs } = createTestContext({
+      MAX_SNAPSHOTS_PER_GROUP: "2",
+      MAX_USER_STORAGE_BYTES: "1200",
+      ALLOW_CUSTOM_MOD_UPLOADS: "false",
+      ROLLBACK_TRIM_DAYS: "7",
+    });
+
+    const user = await registerUser(req, "StorageTester");
+
+    const createGroup = async (name: string) => {
+      const r = await req("/groups", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      expect(r.status).toBe(201);
+      return ((await r.json()) as { group: { id: string } }).group.id;
+    };
+
+    const g1 = await createGroup("World One");
+    const g2 = await createGroup("World Two");
+
+    // Workshop-only mode blocks raw custom .tmod uploads
+    const customBytes = new TextEncoder().encode("custom-mod-payload");
+    const customHash = await sha256Hex(customBytes);
+    const blockedCustom = await req(`/groups/${g1}/mods/custom/${customHash}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${user.accessToken}`, "X-Filename": "Hack.tmod" },
+      body: customBytes,
+    });
+    expect(blockedCustom.status).toBe(403);
+
+    // Upload 500B rev 1 and 500B rev 2 in g1 -> total 1000B <= 1200B
+    const claim1 = (await (
+      await req(`/groups/${g1}/host/claim`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${user.accessToken}` },
+      })
+    ).json()) as { leaseToken: string };
+
+    const putWorld = async (groupId: string, lease: string, rev: number, fill: number, size = 500) => {
+      const bytes = new Uint8Array(size).fill(fill);
+      const hash = await sha256Hex(bytes);
+      return req(`/groups/${groupId}/world`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${user.accessToken}`,
+          "X-Host-Lease": lease,
+          "X-World-Sha256": hash,
+          "X-Base-Revision": String(rev),
+        },
+        body: bytes,
+      });
+    };
+
+    expect((await putWorld(g1, claim1.leaseToken, 0, 1)).status).toBe(201);
+    expect((await putWorld(g1, claim1.leaseToken, 1, 2)).status).toBe(201);
+
+    // Rev 3 on g1 STILL succeeds because rev 1 (500B) is reclaimed on commit: 1000 - 500 + 500 = 1000 <= 1200
+    expect((await putWorld(g1, claim1.leaseToken, 2, 3)).status).toBe(201);
+    expect(store.size).toBe(2);
+
+    // Uploading 500B to g2 fails with 507 because 1000 + 500 = 1500 > 1200 per-account cap
+    const claim2 = (await (
+      await req(`/groups/${g2}/host/claim`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${user.accessToken}` },
+      })
+    ).json()) as { leaseToken: string };
+    expect((await putWorld(g2, claim2.leaseToken, 0, 4)).status).toBe(507);
+
+    // Release lease and advance 8 days -> daily cron trims older rollback snapshot (keeps latest rev 3)
+    await req(`/groups/${g1}/host/release`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${user.accessToken}`, "X-Host-Lease": claim1.leaseToken },
+    });
+    advanceMs(8 * DAY_MS);
+    const trimResult = await purgeExpiredData(env, now());
+    expect(trimResult.trimmedRollbackSnapshots).toBe(1);
+    expect(store.size).toBe(1);
+
+    // Admin stats reports current storage accurately and rejects bad secret
+    const badAdmin = await req("/admin/stats", { headers: { Authorization: "Bearer wrong" } });
+    expect(badAdmin.status).toBe(401);
+
+    const statsRes = await req("/admin/stats", {
+      headers: { Authorization: `Bearer ${env.ADMIN_SECRET}` },
+    });
+    expect(statsRes.status).toBe(200);
+    const stats = (await statsRes.json()) as { storage: { totalBytes: number }; counts: { snapshots: number } };
+    expect(stats.storage.totalBytes).toBe(500);
+    expect(stats.counts.snapshots).toBe(1);
+
+    // Admin ban nukes user's groups, deletes R2 blobs, and immediately blocks their active JWT & refresh token
+    const banRes = await req("/admin/ban", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.ADMIN_SECRET}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ username: "StorageTester", reason: "Storage spam" }),
+    });
+    expect(banRes.status).toBe(200);
+    const banData = (await banRes.json()) as { deletedGroups: number; deletedSnapshots: number; reclaimedBytes: number };
+    expect(banData.deletedGroups).toBe(2);
+    expect(banData.deletedSnapshots).toBe(1);
+    expect(banData.reclaimedBytes).toBe(500);
+    expect(store.size).toBe(0);
+
+    const meAfterBan = await req("/auth/me", {
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+    expect(meAfterBan.status).toBe(403);
+
+    const refreshAfterBan = await req("/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: user.refreshToken }),
+    });
+    expect(refreshAfterBan.status).toBe(401); // refresh token was deleted on ban
+
+    const loginAfterBan = await req("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "StorageTester", password: "supersecret123" }),
+    });
+    expect(loginAfterBan.status).toBe(403);
+  });
 });

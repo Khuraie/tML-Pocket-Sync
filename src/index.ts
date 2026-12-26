@@ -1,19 +1,22 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { purgeExpiredData } from "./lib/cleanup";
+import { adminRoutes } from "./routes/admin";
 import { authRoutes } from "./routes/auth";
 import { groupRoutes } from "./routes/groups";
 import { hostRoutes } from "./routes/host";
 import { syncRoutes } from "./routes/sync";
 import type { AppEnv, Env } from "./types";
 
-export function createApp(options?: { now?: () => number }) {
+export function createApp(options?: { now?: () => number; fetchFn?: typeof fetch }) {
   const app = new Hono<AppEnv>();
   const nowFn = options?.now ?? (() => Date.now());
+  const fetchFn = options?.fetchFn ?? ((input, init) => fetch(input, init));
 
   app.use("*", cors());
   app.use("*", async (c, next) => {
     c.set("now", nowFn);
+    c.set("fetchFn", fetchFn);
     await next();
   });
 
@@ -23,6 +26,7 @@ export function createApp(options?: { now?: () => number }) {
   app.route("/groups", groupRoutes);
   app.route("/groups", hostRoutes);
   app.route("/groups", syncRoutes);
+  app.route("/admin", adminRoutes);
 
   app.notFound((c) => c.json({ error: "Not found" }, 404));
   app.onError((err, c) => {

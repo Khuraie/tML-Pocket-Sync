@@ -1,3 +1,7 @@
-# Copy to .dev.vars for local `pnpm dev` (never commit .dev.vars)
-# For production, set via: npx wrangler secret put JWT_SECRET
-JWT_SECRET=replace-with-at-least-32-random-bytes-for-local-dev
+# Copy to .dev.vars for local `wrangler dev` (never commit .dev.vars)
+JWT_SECRET=replace-with-a-long-random-secret-at-least-32-chars
+# Optional: enables /admin/stats, /admin/ban, /admin/unban (at least 16 chars)
+# ADMIN_SECRET=replace-with-a-separate-admin-secret
+# Optional: enables Discord OAuth (add <origin>/auth/discord/callback as Redirect URI in Discord Dev Portal)
+# DISCORD_CLIENT_ID=your-discord-application-client-id
+# DISCORD_CLIENT_SECRET=your-discord-application-client-secret

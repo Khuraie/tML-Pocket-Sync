@@ -6,7 +6,8 @@ Lets a group of players share one Terraria / tModLoader world and modpack where 
 
 ## Features
 
-- **Accounts:** Username + password (`PBKDF2-SHA256`, 100k iterations), short-lived JWT access tokens + rotating 30-day refresh tokens.
+- **Accounts & Anti-Abuse:** Supports **Discord OAuth** (1 account per Discord ID, checks minimum Discord account age from snowflake — default 14 days — plus optional required Discord server membership) to stop VPN/burner-account abuse, alongside optional username/password auth for self-hosters (`PBKDF2-SHA256`, 100k iterations).
+- **Storage Protections:** **40 MiB** single-upload cap, **80 MiB** per-account storage cap, **8 GiB** global hard cap (staying under R2's 10 GB free tier), Workshop-only mod sync by default (`ALLOW_CUSTOM_MOD_UPLOADS = "false"`), 7-day idle rollback trimming, 30-day inactivity expiry with 7-day advance warning, orphan custom mod GC, and `ADMIN_SECRET` stats/ban nuke endpoints.
 - **Groups:** Create a group, share an 8-character invite code, manage members (`owner` / `member`), rotate invites.
 - **Single-Host Lease:** Atomic DB lock (`POST /groups/:id/host/claim`) with a 180-second TTL renewed by 60–90s heartbeats. Carries the active host's live `frp` join address and auto-expires if the host's phone crashes or loses signal.
 - **World & Config Sync:** Streams `zstd`-compressed world bundles (`.wld`, `.twld`, `serverconfig.txt`, `ModConfigs/`) directly to R2 with built-in SHA-256 verification, optimistic revision checks (`X-Base-Revision`), `If-None-Match` (`304`) skip, automatic retention of the last **2 snapshots** (latest + 1 rollback), and **30-day inactivity auto-expiry with a 7-day advance warning** (`world.expiryWarning` + `POST /groups/:id/world/keep-alive`).
@@ -27,6 +28,13 @@ pnpm run db:migrate:remote
 # 3. Set JWT signing secret (at least 32 random chars)
 pnpm exec wrangler secret put JWT_SECRET
 
+# Optional (recommended for public instances): enable Discord OAuth + Admin API
+# In Discord Developer Portal -> OAuth2 -> Redirects, add:
+#   https://<your-worker>.workers.dev/auth/discord/callback
+pnpm exec wrangler secret put DISCORD_CLIENT_ID
+pnpm exec wrangler secret put DISCORD_CLIENT_SECRET
+pnpm exec wrangler secret put ADMIN_SECRET
+
 # 4. Deploy
 pnpm run deploy
 ```
@@ -45,14 +53,21 @@ pnpm test
 
 ## API Overview
 
-### Auth
+### Auth & Admin
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `POST` | `/auth/register` | `{ username, password }` → `{ user, accessToken, refreshToken }` |
+| `GET` | `/auth/config` | Public auth capabilities (`discordEnabled`, password flags, storage limits) |
+| `GET` | `/auth/discord/start` | Starts Discord OAuth (`?client=android\|desktop\|web`, optional `&port=<1024-65535>` for desktop loopback) |
+| `GET` | `/auth/discord/callback` | Discord OAuth callback (enforces account age, optional guild, ban list; issues 5-min one-time login code) |
+| `POST` | `/auth/discord/exchange` | `{ code }` → exchanges one-time code for `{ user, accessToken, refreshToken }` |
+| `POST` | `/auth/register` | `{ username, password }` → `{ user, accessToken, refreshToken }` (auto-disabled when Discord OAuth is enabled) |
 | `POST` | `/auth/login` | `{ username, password }` → `{ user, accessToken, refreshToken }` |
 | `POST` | `/auth/refresh` | `{ refreshToken }` → rotates refresh token & returns new tokens |
 | `POST` | `/auth/logout` | `{ refreshToken }` → revokes refresh token |
-| `GET` | `/auth/me` | Current authenticated user |
+| `GET` | `/auth/me` | Current authenticated user + per-account storage usage |
+| `GET` | `/admin/stats` | `Bearer <ADMIN_SECRET>`: total R2 usage, counts, top storage accounts |
+| `POST` | `/admin/ban` | `Bearer <ADMIN_SECRET>`: `{ userId?, username?, discordId?, reason?, deleteOwnedGroups? }` — bans & deletes blobs |
+| `POST` | `/admin/unban` | `Bearer <ADMIN_SECRET>`: `{ userId?, username?, discordId? }` — unbans account & Discord ID |
 
 ### Groups (requires `Authorization: Bearer <accessToken>`)
 | Method | Endpoint | Description |

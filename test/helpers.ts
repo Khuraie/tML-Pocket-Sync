@@ -1,17 +1,23 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createApp } from "../src/index";
 import { sha256Hex } from "../src/lib/crypto";
 import type { Env } from "../src/types";
 
-const MIGRATION_SQL = readFileSync(resolve(process.cwd(), "migrations/0001_init.sql"), "utf8");
+const MIGRATIONS_DIR = resolve(process.cwd(), "migrations");
+const MIGRATION_SQLS = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(resolve(MIGRATIONS_DIR, f), "utf8"));
 
 /** Minimal D1Database shim backed by Node's built-in SQLite for deterministic integration tests. */
 export function createTestD1(): D1Database {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(MIGRATION_SQL);
+  for (const sql of MIGRATION_SQLS) {
+    db.exec(sql);
+  }
 
   function makeStatement(sql: string, params: unknown[] = []): D1PreparedStatement {
     return {
@@ -178,7 +184,10 @@ export function createTestR2() {
   return { bucket, store };
 }
 
-export function createTestContext(overrides?: Partial<Env>) {
+export function createTestContext(
+  overrides?: Partial<Env>,
+  options?: { fetchFn?: typeof fetch },
+) {
   let currentNow = Date.now();
   const db = createTestD1();
   const { bucket, store } = createTestR2();
@@ -187,18 +196,23 @@ export function createTestContext(overrides?: Partial<Env>) {
     DB: db,
     BUCKET: bucket,
     JWT_SECRET: "test-jwt-secret-must-be-at-least-32-chars-long",
+    ADMIN_SECRET: "test-admin-secret-must-be-at-least-32-chars-long",
     LEASE_TTL_SECONDS: "90",
     MAX_SNAPSHOTS_PER_GROUP: "5",
     MAX_UPLOAD_BYTES: "10485760",
+    MAX_USER_STORAGE_BYTES: "83886080",
     MAX_TOTAL_STORAGE_BYTES: "8589934592",
     MAX_GROUPS_PER_USER: "5",
     MIN_WORLD_SYNC_INTERVAL_SECONDS: "0",
+    ALLOW_CUSTOM_MOD_UPLOADS: "true",
     WORLD_EXPIRY_DAYS: "30",
     WORLD_EXPIRY_WARNING_DAYS: "7",
+    ROLLBACK_TRIM_DAYS: "7",
+    DISCORD_MIN_ACCOUNT_AGE_DAYS: "14",
     ...overrides,
   };
 
-  const app = createApp({ now: () => currentNow });
+  const app = createApp({ now: () => currentNow, fetchFn: options?.fetchFn });
 
   const req = (path: string, init?: RequestInit) =>
     app.fetch(new Request(`http://localhost${path}`, init), env);

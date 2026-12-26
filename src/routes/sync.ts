@@ -37,6 +37,43 @@ async function getTotalStoredBytes(db: D1Database): Promise<number> {
   return Number(row?.total ?? 0);
 }
 
+async function getUserStoredBytes(db: D1Database, userId: string): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COALESCE((
+         SELECT SUM(ws.size_bytes)
+         FROM world_snapshots ws
+         JOIN groups g ON g.id = ws.group_id
+         WHERE g.owner_id = ?
+       ), 0)
+       + COALESCE((SELECT SUM(size_bytes) FROM custom_mods WHERE uploaded_by = ?), 0) AS total`,
+    )
+    .bind(userId, userId)
+    .first<{ total: number }>();
+  return Number(row?.total ?? 0);
+}
+
+async function getReclaimableSnapshotBytes(
+  db: D1Database,
+  groupId: string,
+  maxSnapshotsPerGroup: number,
+): Promise<number> {
+  const offset = Math.max(0, maxSnapshotsPerGroup - 1);
+  const row = await db
+    .prepare(
+      `SELECT COALESCE(SUM(size_bytes), 0) AS reclaimable
+       FROM (
+         SELECT size_bytes FROM world_snapshots
+         WHERE group_id = ?
+         ORDER BY revision DESC
+         LIMIT -1 OFFSET ?
+       )`,
+    )
+    .bind(groupId, offset)
+    .first<{ reclaimable: number }>();
+  return Number(row?.reclaimable ?? 0);
+}
+
 // shortcut: streams uploads through the Worker (Cloudflare Free plan 100 MiB body limit); switch to R2 presigned S3 URLs if worlds or custom mods ever exceed 100 MiB.
 syncRoutes.put("/:id/world", async (c) => {
   const user = c.get("user");
@@ -88,6 +125,7 @@ syncRoutes.put("/:id/world", async (c) => {
   const {
     maxUploadBytes,
     maxSnapshotsPerGroup,
+    maxUserStorageBytes,
     maxTotalStorageBytes,
     minWorldSyncIntervalSeconds,
   } = getConfig(c.env);
@@ -117,12 +155,24 @@ syncRoutes.put("/:id/world", async (c) => {
   if (Number.isFinite(declaredLen) && declaredLen > maxUploadBytes) {
     return c.json({ error: `Upload exceeds max size of ${maxUploadBytes} bytes` }, 413);
   }
-  const currentStoredBytes = await getTotalStoredBytes(c.env.DB);
+  const [currentStoredBytes, currentOwnerBytes, reclaimableBytes] = await Promise.all([
+    getTotalStoredBytes(c.env.DB),
+    getUserStoredBytes(c.env.DB, group.owner_id),
+    getReclaimableSnapshotBytes(c.env.DB, groupId, maxSnapshotsPerGroup),
+  ]);
+  const projectedGlobalBase = Math.max(0, currentStoredBytes - reclaimableBytes);
+  const projectedOwnerBase = Math.max(0, currentOwnerBytes - reclaimableBytes);
   if (
-    currentStoredBytes >= maxTotalStorageBytes ||
-    (Number.isFinite(declaredLen) && declaredLen > 0 && currentStoredBytes + declaredLen > maxTotalStorageBytes)
+    projectedGlobalBase >= maxTotalStorageBytes ||
+    (Number.isFinite(declaredLen) && declaredLen > 0 && projectedGlobalBase + declaredLen > maxTotalStorageBytes)
   ) {
     return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
+  }
+  if (
+    projectedOwnerBase >= maxUserStorageBytes ||
+    (Number.isFinite(declaredLen) && declaredLen > 0 && projectedOwnerBase + declaredLen > maxUserStorageBytes)
+  ) {
+    return c.json({ error: "Account storage quota reached for group owner" }, 507);
   }
 
   const body = c.req.raw.body;
@@ -154,9 +204,13 @@ syncRoutes.put("/:id/world", async (c) => {
     await c.env.BUCKET.delete(r2Key);
     return c.json({ error: `Upload exceeds max size of ${maxUploadBytes} bytes` }, 413);
   }
-  if (currentStoredBytes + stored.size > maxTotalStorageBytes) {
+  if (projectedGlobalBase + stored.size > maxTotalStorageBytes) {
     await c.env.BUCKET.delete(r2Key);
     return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
+  }
+  if (projectedOwnerBase + stored.size > maxUserStorageBytes) {
+    await c.env.BUCKET.delete(r2Key);
+    return c.json({ error: "Account storage quota reached for group owner" }, 507);
   }
 
   // Re-verify lease and base revision atomically on commit
@@ -455,17 +509,32 @@ syncRoutes.put("/:id/mods/custom/:sha256", async (c) => {
     return c.json({ deduplicated: true, sha256: existing.sha256, sizeBytes: existing.size_bytes });
   }
 
-  const { maxUploadBytes, maxTotalStorageBytes } = getConfig(c.env);
+  const { allowCustomModUploads, maxUploadBytes, maxUserStorageBytes, maxTotalStorageBytes } = getConfig(c.env);
+  if (!allowCustomModUploads) {
+    return c.json(
+      { error: "Custom mod uploads are disabled on this sync server (use Steam Workshop mods)" },
+      403,
+    );
+  }
   const declaredLen = Number(c.req.header("Content-Length") ?? "0");
   if (Number.isFinite(declaredLen) && declaredLen > maxUploadBytes) {
     return c.json({ error: `Custom mod exceeds max size of ${maxUploadBytes} bytes` }, 413);
   }
-  const currentStoredBytes = await getTotalStoredBytes(c.env.DB);
+  const [currentStoredBytes, currentUserBytes] = await Promise.all([
+    getTotalStoredBytes(c.env.DB),
+    getUserStoredBytes(c.env.DB, user.id),
+  ]);
   if (
     currentStoredBytes >= maxTotalStorageBytes ||
     (Number.isFinite(declaredLen) && declaredLen > 0 && currentStoredBytes + declaredLen > maxTotalStorageBytes)
   ) {
     return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
+  }
+  if (
+    currentUserBytes >= maxUserStorageBytes ||
+    (Number.isFinite(declaredLen) && declaredLen > 0 && currentUserBytes + declaredLen > maxUserStorageBytes)
+  ) {
+    return c.json({ error: "Account storage quota reached" }, 507);
   }
   const body = c.req.raw.body;
   if (!body) return c.json({ error: "Request body is required" }, 400);
@@ -493,6 +562,10 @@ syncRoutes.put("/:id/mods/custom/:sha256", async (c) => {
   if (currentStoredBytes + stored.size > maxTotalStorageBytes) {
     await c.env.BUCKET.delete(r2Key);
     return c.json({ error: "Server storage quota reached (free-tier cap)" }, 507);
+  }
+  if (currentUserBytes + stored.size > maxUserStorageBytes) {
+    await c.env.BUCKET.delete(r2Key);
+    return c.json({ error: "Account storage quota reached" }, 507);
   }
 
   await c.env.DB.prepare(
